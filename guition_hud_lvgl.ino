@@ -57,27 +57,51 @@ void updateMsgUI() {
 
 void drawNeonIcon(const uint8_t* bitmap, lv_color_t color) {
     if (cbuf == NULL) return;
-    lv_canvas_fill_bg(ui_canvas_arrow, lv_color_hex(0x000000), LV_OPA_TRANSP);
-    lv_draw_rect_dsc_t rect_dsc;
-    lv_draw_rect_dsc_init(&rect_dsc);
-    int scale = 3; 
+    
+    // Clear canvas buffer directly
+    memset(cbuf, 0, CANVAS_W * CANVAS_H * sizeof(lv_color_t));
+    
+    int scale = 3;
     int offset_x = (CANVAS_W - (ICON_RES * scale)) / 2;
     int offset_y = 15;
+
+    // Pre-calculate glow color with 30% opacity
+    lv_color_t glow_color = lv_color_mix(color, lv_color_black(), 192); // 30% of original color
+    lv_color_t core_color = lv_color_white();
 
     for (int y = 0; y < ICON_RES; y++) {
         for (int x = 0; x < ICON_RES; x++) {
             int byte_idx = (y * ICON_RES + x) / 8;
             int bit_idx = 7 - ((y * ICON_RES + x) % 8);
             if ((bitmap[byte_idx] >> bit_idx) & 0x01) {
-                // Anti-jaggy Soft Glow
-                rect_dsc.bg_color = color; rect_dsc.bg_opa = LV_OPA_30;
-                lv_canvas_draw_rect(ui_canvas_arrow, offset_x + x*scale - 1, offset_y + y*scale - 1, scale + 2, scale + 2, &rect_dsc);
-                // Core
-                rect_dsc.bg_color = lv_color_white(); rect_dsc.bg_opa = LV_OPA_COVER;
-                lv_canvas_draw_rect(ui_canvas_arrow, offset_x + x*scale, offset_y + y*scale, scale, scale, &rect_dsc);
+                // Draw glow (3x3 area with glow color)
+                for (int gy = -1; gy <= 1; gy++) {
+                    for (int gx = -1; gx <= 1; gx++) {
+                        int px = offset_x + x * scale + gx;
+                        int py = offset_y + y * scale + gy;
+                        if (px >= 0 && px < CANVAS_W && py >= 0 && py < CANVAS_H) {
+                            int buf_idx = py * CANVAS_W + px;
+                            // Blend glow color with existing pixel
+                            cbuf[buf_idx] = lv_color_mix(glow_color, cbuf[buf_idx], 77); // 30% opacity
+                        }
+                    }
+                }
+                // Draw core (3x3 area with white)
+                for (int cy = 0; cy < scale; cy++) {
+                    for (int cx = 0; cx < scale; cx++) {
+                        int px = offset_x + x * scale + cx;
+                        int py = offset_y + y * scale + cy;
+                        if (px >= 0 && px < CANVAS_W && py >= 0 && py < CANVAS_H) {
+                            cbuf[py * CANVAS_W + px] = core_color;
+                        }
+                    }
+                }
             }
         }
     }
+    
+    // Mark canvas as dirty to trigger redraw
+    lv_obj_invalidate(ui_canvas_arrow);
 }
 
 void updateHUD() {
@@ -107,6 +131,9 @@ void updateHUD() {
 
         static String last_guide = "";
         if (nav.directions != last_guide && nav.directions.length() > 0) {
+            if (nav.directions.length() >= 256) {
+                Serial.println("WARNING: Navigation message body truncated");
+            }
             snprintf(msgHistory[msgHead].appName, 32, "MAPS");
             snprintf(msgHistory[msgHead].title, 64, "Dẫn đường");
             snprintf(msgHistory[msgHead].body, 256, "%s", nav.directions.c_str());
@@ -208,6 +235,15 @@ void setupSplash() {
 // --- 7. CALLBACKS ---
 void onNotification(Notification n) {
     String tempApp = n.app; tempApp.toUpperCase();
+    if (tempApp.length() >= 32) {
+        Serial.println("WARNING: App name truncated");
+    }
+    if (n.title.length() >= 64) {
+        Serial.println("WARNING: Title truncated");
+    }
+    if (n.message.length() >= 256) {
+        Serial.println("WARNING: Message body truncated");
+    }
     snprintf(msgHistory[msgHead].appName, 32, "%s", tempApp.c_str());
     snprintf(msgHistory[msgHead].title, 64, "%s", n.title.c_str());
     snprintf(msgHistory[msgHead].body, 256, "%s", n.message.c_str());
@@ -243,8 +279,12 @@ void setup() {
     
     size_t canvas_size = LV_CANVAS_BUF_SIZE_TRUE_COLOR(CANVAS_W, CANVAS_H) * sizeof(lv_color_t);
     cbuf = (psramFound()) ? (lv_color_t *)ps_malloc(canvas_size) : (lv_color_t *)malloc(canvas_size);
+    if (cbuf == NULL) {
+        Serial.println("FATAL: Failed to allocate canvas buffer");
+        while(1) delay(100); // Halt system
+    }
 
-    gfx->begin(); 
+    gfx->begin();
     lv_init();
     lv_disp_draw_buf_init(&draw_buf, buf, NULL, 480 * 20);
     static lv_disp_drv_t disp_drv;
