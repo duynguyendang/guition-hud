@@ -457,10 +457,18 @@ void setup() {
     pinMode(TFT_BL, OUTPUT); digitalWrite(TFT_BL, HIGH);
     Wire.begin(TOUCH_SDA, TOUCH_SCL); ts.begin();
 
-    size_t canvas_size = LV_CANVAS_BUF_SIZE_TRUE_COLOR(CANVAS_W, CANVAS_H) * sizeof(lv_color_t);
-    cbuf = (psramFound()) ? (lv_color_t *)ps_malloc(canvas_size) : (lv_color_t *)malloc(canvas_size);
+    // FIX 2026-11-30 (boot crash): LV_CANVAS_BUF_SIZE_TRUE_COLOR already
+    // returns BYTES for 16-bit colour (200*220*2 = 88KB). The old code
+    // multiplied by sizeof(lv_color_t) again -> 176KB, which malloc()
+    // cannot satisfy when PSRAM is off, so the board halted here with
+    // "FATAL: Failed to allocate canvas buffer" and the screen kept the
+    // previous frame (looks like a stuck splash). Also fall back to
+    // internal RAM if the PSRAM alloc fails.
+    size_t canvas_size = LV_CANVAS_BUF_SIZE_TRUE_COLOR(CANVAS_W, CANVAS_H);
+    cbuf = (psramFound()) ? (lv_color_t *)ps_malloc(canvas_size) : NULL;
+    if (cbuf == NULL) cbuf = (lv_color_t *)malloc(canvas_size);
     if (cbuf == NULL) {
-        Serial.println("FATAL: Failed to allocate canvas buffer");
+        Serial.println("FATAL: Failed to allocate canvas buffer (88KB). Enable PSRAM: Tools > PSRAM > OPI PSRAM");
         while(1) delay(100); // Halt system
     }
 
